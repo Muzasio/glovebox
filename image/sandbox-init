@@ -1,0 +1,19 @@
+#!/bin/sh
+# Mode A box entry: firewall inside gVisor's network stack, then drop every right and run
+# the command as "browser". Any failed rule stops the box (fail closed).
+# Blocked: your LAN, the host (169.254.x mapping, loopback), CGNAT, multicast, IPv6 local.
+# TCP gets a reset (fails fast), the rest is dropped. No ICMP REJECT: with the `-o lo`
+# rule, gVisor (release-20261019.0) then spins the connecting task at full CPU, unkillable.
+set -eu
+v4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3"
+v6="::1/128 ::ffff:0:0/96 64:ff9b:1::/48 fc00::/7 fe80::/10 ff00::/8"
+dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+iptables-legacy -A OUTPUT -o lo -j ACCEPT
+ip6tables-legacy -A OUTPUT -o lo -j ACCEPT
+case "$dns" in *:*) t=ip6tables-legacy ;; *) t=iptables-legacy ;; esac
+for p in udp tcp; do $t -A OUTPUT -d "$dns" -p $p --dport 53 -j ACCEPT; done
+for n in $v4; do iptables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; iptables-legacy -A OUTPUT -d "$n" -j DROP; done
+for n in $v6; do ip6tables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; ip6tables-legacy -A OUTPUT -d "$n" -j DROP; done
+chown 1000:1000 /home/browser "${XDG_RUNTIME_DIR:?}"
+export HOME=/home/browser USER=browser
+exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"

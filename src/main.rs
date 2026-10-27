@@ -10,12 +10,13 @@ const HELP: &str = "\
 Usage: safe-browser <command>
 
 Commands:
-  gui                            open the window (Mode A browsers, Stop all)
+  gui                            open the window (browsers for Mode A and B, Stop all)
   doctor                         check what Mode A needs and how to fix what is missing
   setup                          install what is missing (asks before every step)
-  start [tor|mullvad|librewolf]  open a browser in the Mode A sandbox
-         [--memory 4G] [--tasks N]  (no name: the `browser` setting; flags change
-         [--timeout S] [--home 1G]   a setting for this run only)
+  start [tor|mullvad|librewolf]  open a browser in a sandbox (no name: the `browser` setting)
+         [--mode a|b]               a = gVisor box, b = Firecracker microVM
+         [--memory 4G] [--tasks N]  flags change a setting for this run only
+         [--timeout S] [--home 1G]
   config                         show settings (encrypted file, env SAFE_BROWSER_<KEY>)
   config set <key> <value>       change a setting
   config reset                   back to defaults
@@ -34,7 +35,7 @@ fn main() -> ExitCode {
         Some("stop") => sandbox::stop(),
         Some("status") => sandbox::status(),
         // Internal: started by `start`, shows the window and cleans up after it.
-        Some("_attach") => sandbox::attach(args.get(1).map(String::as_str)),
+        Some("_attach") => sandbox::attach(args.get(1).map(String::as_str), args.get(2).map(String::as_str)),
         None | Some("help" | "-h" | "--help") => {
             println!("{HELP}");
             ExitCode::SUCCESS

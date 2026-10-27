@@ -1,4 +1,6 @@
-//! Mode A: starts and stops a browser in rootless podman + gVisor. Nothing is kept.
+//! Starts and stops a browser box. Nothing is kept.
+//! Mode A: rootless podman + gVisor. Mode B: a Firecracker microVM, run from a rootless
+//! podman box that holds its network firewall (see image/vm-runner).
 
 use crate::{doctor, settings};
 use std::fs;
@@ -13,7 +15,7 @@ use std::time::Duration;
 pub const LABEL: &str = "safe-browser";
 
 /// Settings `start` takes as `--<name> <value>` for one run.
-const START_FLAGS: &[&str] = &["memory", "tasks", "timeout", "home"];
+const START_FLAGS: &[&str] = &["mode", "memory", "tasks", "timeout", "home"];
 
 /// Every side channel between the box and the desktop is off, on both ends.
 const XPRA_COMMON: &[&str] = &[
@@ -29,7 +31,7 @@ const XPRA_SERVER: &[&str] = &[
 /// Title tag, so a sandbox window cannot pass as a real desktop app.
 /// (No `--border`: xpra 6.4 draws it only with OpenGL, which stays off.)
 const XPRA_CLIENT: &[&str] = &[
-    "--title=[SANDBOX] @title@", "--tray=no", "--splash=no", "--opengl=no",
+    "--tray=no", "--splash=no", "--opengl=no",
     // Shared memory needs both ends; off here is enough (`--mmap=no` breaks the 6.5 server).
     "--mmap=no",
 ];
@@ -37,6 +39,34 @@ const XPRA_CLIENT: &[&str] = &[
 const SOCK_IN_BOX: &str = "/run/xpra-sock";
 /// The box user `browser`; on the host it is a spare subuid number, not you.
 const BOX_UID: &str = "1000";
+/// Mode B: RAM kept back from the VM for Firecracker and the display bridge.
+const VM_OVERHEAD_MIB: u64 = 256;
+const VM_CPUS: &str = "2";
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// gVisor box
+    A,
+    /// Firecracker microVM
+    B,
+}
+
+impl Mode {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "a" => Some(Self::A),
+            "b" => Some(Self::B),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Browser {
@@ -69,9 +99,12 @@ impl Browser {
         }
     }
 
-    /// Container name of this browser's box.
-    pub fn box_name(self) -> String {
-        format!("{LABEL}-{}", self.name())
+    /// Container name of this browser's box in that mode.
+    pub fn box_name(self, mode: Mode) -> String {
+        match mode {
+            Mode::A => format!("{LABEL}-{}", self.name()),
+            Mode::B => format!("{LABEL}-vm-{}", self.name()),
+        }
     }
 
     /// Start command inside the image.
@@ -112,7 +145,7 @@ fn parse_start(args: &[String]) -> Option<(Option<&str>, settings::Flags)> {
 pub fn start(args: &[String]) -> ExitCode {
     let usage = || {
         let names: Vec<_> = Browser::ALL.iter().map(|b| b.name()).collect();
-        eprintln!("usage: safe-browser start [{}] [--memory 4G] [--tasks 1024] [--timeout 7200] [--home 1G]", names.join("|"));
+        eprintln!("usage: safe-browser start [{}] [--mode a|b] [--memory 4G] [--tasks 1024] [--timeout 7200] [--home 1G]", names.join("|"));
         ExitCode::from(2)
     };
     let Some((arg, flags)) = parse_start(args) else {
@@ -128,15 +161,16 @@ pub fn start(args: &[String]) -> ExitCode {
     let Some(browser) = Browser::from_name(arg.unwrap_or(set.get("browser"))) else {
         return usage();
     };
+    let mode = Mode::from_name(set.get("mode")).expect("settings checked mode");
     let timeout = set.get("timeout");
     let (family, _) = doctor::family();
-    if doctor::checks(family).iter().any(|c| !c.ok) {
-        eprintln!("Mode A is not ready: run `safe-browser doctor`");
+    let ready = doctor::checks(family).iter().all(|c| c.ok) && (mode == Mode::A || doctor::vm_checks().iter().all(|c| c.ok));
+    if !ready {
+        eprintln!("Mode {} is not ready: run `safe-browser doctor`", mode.name().to_uppercase());
         return ExitCode::FAILURE;
     }
-    let runsc = doctor::runsc_path().expect("doctor checked runsc");
     sweep();
-    let name = browser.box_name();
+    let name = browser.box_name(mode);
     if podman().args(["container", "exists", &name]).status().is_ok_and(|s| s.success()) {
         eprintln!("{name} is already running (safe-browser stop)");
         return ExitCode::FAILURE;
@@ -148,7 +182,7 @@ pub fn start(args: &[String]) -> ExitCode {
     let sock_dir = dir.join("sock");
 
     // gVisor ignores cgroups when rootless, so limits come from a systemd user
-    // scope around the whole sandbox (podman, conmon, pasta, gVisor).
+    // scope around the whole sandbox (podman, conmon, pasta, gVisor or Firecracker).
     let mut cmd = match doctor::which("systemd-run") {
         Some(sr) => {
             // systemd 254+ expands `$VAR` in the command; turn that off where it exists.
@@ -172,28 +206,49 @@ pub fn start(args: &[String]) -> ExitCode {
     };
     cmd.args(["run", "--detach", "--rm", "--pull=never"])
         .args(["--name", &name, "--label", LABEL])
-        .arg("--runtime")
-        .arg(&runsc)
-        // host-uds=create: the xpra server may create its socket in the one folder we mount.
-        // net-raw: gVisor's iptables needs it; the image entry sets the firewall, then drops it.
-        .args(["--runtime-flag=ignore-cgroups", "--runtime-flag=host-uds=create", "--runtime-flag=net-raw"])
         .args(["--timeout", timeout])
         .arg("--volume")
         .arg(format!("{}:{SOCK_IN_BOX}:rw", sock_dir.display()))
         // Read-only system; the only writable places are RAM-only and die with the box.
         .arg("--read-only")
-        .args(["--tmpfs", &format!("/home/browser:rw,size={},mode=0700", set.get("home").to_lowercase())])
-        .args(["--tmpfs", "/run/user/1000:rw,mode=0700", "--env", "XDG_RUNTIME_DIR=/run/user/1000"])
-        .args(["--shm-size=512m", "--cap-drop=ALL", "--security-opt=no-new-privileges"])
-        // Only what the image entry needs (firewall, chown, switch to "browser");
-        // it drops all of them before the browser starts.
-        .args(["--cap-add=NET_ADMIN,NET_RAW,CHOWN,SETUID,SETGID,SETPCAP"])
-        .args(["--user", "root", doctor::IMAGE])
-        .args(["xpra", "start", ":100", "--socket-dirs=/run/user/1000"])
-        .arg(format!("--bind={SOCK_IN_BOX}/xpra"))
-        .arg(format!("--start-child={}", browser.command()))
-        .args(XPRA_SERVER)
-        .args(XPRA_COMMON);
+        .args(["--cap-drop=ALL", "--security-opt=no-new-privileges"]);
+    match mode {
+        Mode::A => {
+            let runsc = doctor::runsc_path().expect("doctor checked runsc");
+            cmd.arg("--runtime")
+                .arg(&runsc)
+                // host-uds=create: the xpra server may create its socket in the one folder we mount.
+                // net-raw: gVisor's iptables needs it; the image entry sets the firewall, then drops it.
+                .args(["--runtime-flag=ignore-cgroups", "--runtime-flag=host-uds=create", "--runtime-flag=net-raw"])
+                .args(["--tmpfs", &format!("/home/browser:rw,size={},mode=0700", set.get("home").to_lowercase())])
+                .args(["--tmpfs", "/run/user/1000:rw,mode=0700", "--env", "XDG_RUNTIME_DIR=/run/user/1000"])
+                .arg("--shm-size=512m")
+                // Only what the image entry needs (firewall, chown, switch to "browser");
+                // it drops all of them before the browser starts.
+                .args(["--cap-add=NET_ADMIN,NET_RAW,CHOWN,SETUID,SETGID,SETPCAP"])
+                .args(["--user", "root", doctor::IMAGE])
+                .args(["xpra", "start", ":100", "--socket-dirs=/run/user/1000"])
+                .arg(format!("--bind={SOCK_IN_BOX}/xpra"))
+                .arg(format!("--start-child={}", browser.command()))
+                .args(XPRA_SERVER)
+                .args(XPRA_COMMON);
+        }
+        Mode::B => {
+            let disk = doctor::vm_disk().expect("doctor checked the VM disk");
+            let mem = mib(set.get("memory")).saturating_sub(VM_OVERHEAD_MIB).max(256);
+            cmd.args(["--device", "/dev/kvm", "--device", "/dev/net/tun"])
+                .arg("--volume")
+                .arg(format!("{}:/vm/disk.ext4:ro", disk.display()))
+                .args(["--tmpfs", "/tmp:rw,mode=1777,size=64m"])
+                // The runner builds the VM's network here, then drops all of them.
+                .args(["--cap-add=NET_ADMIN,SETUID,SETGID,SETPCAP", "--sysctl", "net.ipv4.ip_forward=1"])
+                .args(["--env", &format!("SB_BROWSER={}", browser.name())])
+                .args(["--env", &format!("SB_MEM_MIB={mem}")])
+                .args(["--env", &format!("SB_CPUS={VM_CPUS}")])
+                .args(["--env", &format!("SB_HOME={}", set.get("home").to_lowercase())])
+                .args(["--user", "root", "--entrypoint", "/usr/local/sbin/vm-runner", doctor::IMAGE]);
+        }
+    }
 
     match cmd.output() {
         Ok(o) if o.status.success() => {}
@@ -223,7 +278,7 @@ pub fn start(args: &[String]) -> ExitCode {
     // A helper (this program, on its own) shows the window and cleans up when it closes.
     let helper = std::env::current_exe().and_then(|exe| {
         Command::new(exe)
-            .args(["_attach", browser.name()])
+            .args(["_attach", browser.name(), mode.name()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -235,17 +290,25 @@ pub fn start(args: &[String]) -> ExitCode {
         end(&name, &dir);
         return ExitCode::FAILURE;
     }
-    println!("started {name} (gVisor, stops by itself after {timeout} s)");
+    let kind = if mode == Mode::A { "gVisor" } else { "Firecracker microVM" };
+    println!("started {name} ({kind}, stops by itself after {timeout} s)");
     ExitCode::SUCCESS
 }
 
-/// Hidden `_attach <browser>`: runs the xpra client until the window closes,
+/// Sizes like `512M` / `4G` (already checked by settings) in MiB.
+fn mib(size: &str) -> u64 {
+    let (num, unit) = size.split_at(size.len() - 1);
+    num.parse::<u64>().unwrap_or(0) * if unit == "G" { 1024 } else { 1 }
+}
+
+/// Hidden `_attach <browser> <a|b>`: runs the xpra client until the window closes,
 /// then deletes the box (if still there) and its run folder.
-pub fn attach(arg: Option<&str>) -> ExitCode {
-    let Some(browser) = arg.and_then(Browser::from_name) else {
+pub fn attach(browser: Option<&str>, mode: Option<&str>) -> ExitCode {
+    let (Some(browser), Some(mode)) = (browser.and_then(Browser::from_name), mode.and_then(Mode::from_name)) else {
         return ExitCode::from(2);
     };
-    let name = browser.box_name();
+    let name = browser.box_name(mode);
+    let tag = if mode == Mode::A { "SANDBOX" } else { "SANDBOX-VM" };
     let Some(dir) = base_dir().map(|b| b.join(&name)) else {
         return ExitCode::FAILURE;
     };
@@ -253,6 +316,7 @@ pub fn attach(arg: Option<&str>) -> ExitCode {
     let _ = Command::new("xpra")
         .arg("attach")
         .arg(format!("socket://{}", dir.join("sock").join("xpra").display()))
+        .arg(format!("--title=[{tag}] @title@"))
         .args(XPRA_CLIENT)
         .args(XPRA_COMMON)
         .stdin(Stdio::null())

@@ -1,7 +1,7 @@
 //! `gui`: one small window over the same commands as the CLI.
 //! Buttons run this program's `start` / `stop` in the background, so the window never freezes.
 
-use crate::sandbox::{Browser, LABEL};
+use crate::sandbox::{Browser, Mode, LABEL};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -9,12 +9,15 @@ use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-/// Browsers whose box is running, or whose `start` has not finished yet.
+/// Boxes (container names) that run, or whose `start` has not finished yet.
 #[derive(Default)]
 struct State {
     running: Vec<String>,
-    starting: Vec<&'static str>,
+    starting: Vec<String>,
 }
+
+/// One button per browser and mode.
+type Buttons = Rc<Vec<(Browser, Mode, gtk::Button)>>;
 
 pub fn run() -> ExitCode {
     let app = gtk::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
@@ -32,31 +35,33 @@ fn build(app: &gtk::Application) {
     let message = gtk::Label::builder().wrap(true).xalign(0.0).selectable(true).build();
     let count = gtk::Label::builder().hexpand(true).xalign(1.0).build();
 
-    let row = gtk::Box::builder().spacing(8).homogeneous(true).build();
-    let buttons: Rc<Vec<(Browser, gtk::Button)>> = Rc::new(
-        Browser::ALL.iter().map(|&b| (b, gtk::Button::builder().label(b.title()).height_request(48).build())).collect(),
+    let rows: Vec<(Mode, &str, gtk::Box)> = [(Mode::A, "Mode A  (gVisor box)"), (Mode::B, "Mode B  (Firecracker microVM, stronger)")]
+        .into_iter()
+        .map(|(m, title)| (m, title, gtk::Box::builder().spacing(8).homogeneous(true).build()))
+        .collect();
+    let buttons: Buttons = Rc::new(
+        rows.iter()
+            .flat_map(|(m, _, _)| Browser::ALL.iter().map(move |&b| (b, *m, gtk::Button::builder().label(b.title()).height_request(48).build())))
+            .collect(),
     );
-    for (b, button) in buttons.iter() {
-        row.append(button);
-        let (b, state, buttons, message, count) = (*b, state.clone(), buttons.clone(), message.clone(), count.clone());
+    for (b, m, button) in buttons.iter() {
+        rows.iter().find(|r| r.0 == *m).expect("row per mode").2.append(button);
+        let (b, m, state, buttons, message, count) = (*b, *m, state.clone(), buttons.clone(), message.clone(), count.clone());
         button.connect_clicked(move |_| {
-            state.borrow_mut().starting.push(b.name());
+            let name = b.box_name(m);
+            state.borrow_mut().starting.push(name.clone());
             show(&state, &buttons, &count);
             message.set_text(&format!("starting {}...", b.title()));
             let (state, buttons, message, count) = (state.clone(), buttons.clone(), message.clone(), count.clone());
-            run_self(&["start", b.name()], move |text| {
-                state.borrow_mut().starting.retain(|n| *n != b.name());
+            let mode = if m == Mode::A { "a" } else { "b" };
+            run_self(&["start", b.name(), "--mode", mode], move |text| {
+                state.borrow_mut().starting.retain(|n| *n != name);
                 message.set_text(&text);
                 refresh(&state, &buttons, &count);
             });
         });
     }
 
-    let mode_b = gtk::Button::builder()
-        .label("Mode B  (microVM, coming later)")
-        .height_request(48)
-        .sensitive(false)
-        .build();
     let stop = gtk::Button::builder().label("Stop all").css_classes(["destructive-action"]).build();
     {
         let (state, buttons, message, count) = (state.clone(), buttons.clone(), message.clone(), count.clone());
@@ -81,9 +86,10 @@ fn build(app: &gtk::Application) {
         .margin_start(16)
         .margin_end(16)
         .build();
-    root.append(&gtk::Label::builder().label("Mode A  (gVisor box)").css_classes(["heading"]).xalign(0.0).build());
-    root.append(&row);
-    root.append(&mode_b);
+    for (_, title, row) in &rows {
+        root.append(&gtk::Label::builder().label(*title).css_classes(["heading"]).xalign(0.0).build());
+        root.append(row);
+    }
     root.append(&bottom);
     root.append(&message);
 
@@ -103,7 +109,7 @@ fn build(app: &gtk::Application) {
 }
 
 /// Asks podman which boxes run, then updates the buttons.
-fn refresh(state: &Rc<RefCell<State>>, buttons: &Rc<Vec<(Browser, gtk::Button)>>, count: &gtk::Label) {
+fn refresh(state: &Rc<RefCell<State>>, buttons: &Buttons, count: &gtk::Label) {
     let filter = format!("label={LABEL}");
     let argv = ["podman", "--cgroup-manager=cgroupfs", "ps", "--filter", &filter, "--format", "{{.Names}}"];
     let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
@@ -119,10 +125,11 @@ fn refresh(state: &Rc<RefCell<State>>, buttons: &Rc<Vec<(Browser, gtk::Button)>>
     });
 }
 
-fn show(state: &RefCell<State>, buttons: &[(Browser, gtk::Button)], count: &gtk::Label) {
+fn show(state: &RefCell<State>, buttons: &[(Browser, Mode, gtk::Button)], count: &gtk::Label) {
     let s = state.borrow();
-    for (b, button) in buttons {
-        button.set_sensitive(!s.running.contains(&b.box_name()) && !s.starting.contains(&b.name()));
+    for (b, m, button) in buttons {
+        let name = b.box_name(*m);
+        button.set_sensitive(!s.running.contains(&name) && !s.starting.contains(&name));
     }
     count.set_text(&format!("running: {}", s.running.len()));
 }

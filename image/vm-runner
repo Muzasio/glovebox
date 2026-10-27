@@ -1,0 +1,63 @@
+#!/bin/sh
+# Mode B runner box entry (rootless podman, no gVisor): network for the VM, then Firecracker
+# and the display bridge as "browser". The firewall sits here, outside the VM, so nothing
+# inside the VM can change it. Any failed step stops the box (fail closed).
+# Settings come from the environment: SB_BROWSER, SB_MEM_MIB, SB_CPUS, SB_HOME.
+set -eu
+case "${SB_BROWSER:-}" in tor|mullvad|librewolf) ;; *) echo "vm-runner: bad SB_BROWSER" >&2; exit 2 ;; esac
+case "${SB_MEM_MIB:-}${SB_CPUS:-}${SB_HOME:-}" in *[!0-9a-z]*|"") echo "vm-runner: bad settings" >&2; exit 2 ;; esac
+
+# The VM gets 10.200.0.2; DNS goes to the resolver podman gave this box, nothing else local.
+dns=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+case "$dns" in *:*|"") echo "vm-runner: need an IPv4 resolver" >&2; exit 1 ;; esac
+ip tuntap add dev tap0 mode tap user 1000
+ip addr add 10.200.0.1/30 dev tap0
+ip link set tap0 up
+nft -f - <<EOF
+table inet sb {
+  set blocked4 {
+    type ipv4_addr; flags interval
+    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+                 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+  }
+  chain sb_pre {
+    type nat hook prerouting priority -100
+    iifname "tap0" ip daddr 10.200.0.1 meta l4proto { tcp, udp } th dport 53 dnat ip to $dns
+  }
+  chain sb_in {
+    type filter hook input priority 0; policy accept
+    iifname "tap0" drop
+  }
+  chain sb_fwd {
+    type filter hook forward priority 0; policy drop
+    iifname "tap0" ip daddr $dns meta l4proto { tcp, udp } th dport 53 accept
+    iifname "tap0" ip daddr @blocked4 meta l4proto tcp reject with tcp reset
+    iifname "tap0" ip daddr @blocked4 drop
+    iifname "tap0" meta nfproto ipv4 accept
+    oifname "tap0" ct state established,related accept
+  }
+  chain sb_post {
+    type nat hook postrouting priority 100
+    iifname "tap0" oifname != "tap0" masquerade
+  }
+}
+EOF
+
+cat > /tmp/vm.json <<EOF
+{
+  "boot-source": { "kernel_image_path": "/opt/vm/vmlinux", "initrd_path": "/opt/vm/initrd.img",
+    "boot_args": "console=ttyS0 reboot=k panic=1 quiet root=/dev/vda ro init=/usr/local/sbin/vm-init sb.browser=$SB_BROWSER sb.home=$SB_HOME" },
+  "drives": [ { "drive_id": "root", "path_on_host": "/vm/disk.ext4", "is_root_device": false, "is_read_only": true } ],
+  "network-interfaces": [ { "iface_id": "eth0", "host_dev_name": "tap0" } ],
+  "vsock": { "guest_cid": 3, "uds_path": "/tmp/v.sock" },
+  "machine-config": { "vcpu_count": $SB_CPUS, "mem_size_mib": $SB_MEM_MIB }
+}
+EOF
+chmod 644 /tmp/vm.json
+
+# The vsock socket stays in this box's private /tmp; only the bridge socket is shared.
+exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- sh -c '
+  umask 077
+  /opt/vm/firecracker --no-api --config-file /tmp/vm.json --level Warn & fc=$!
+  python3 -I /usr/local/lib/safe-browser/vm-bridge.py /tmp/v.sock /run/xpra-sock/xpra 14500 & br=$!
+  wait $fc; kill $br 2>/dev/null'

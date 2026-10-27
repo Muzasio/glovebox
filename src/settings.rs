@@ -21,6 +21,7 @@ struct Key {
 
 const KEYS: &[Key] = &[
     Key { name: "browser", default: "tor", help: "box for `start` without a name: tor, mullvad or librewolf", check: |v| Browser::from_name(v).is_some() },
+    Key { name: "mode", default: "a", help: "a = gVisor box, b = Firecracker microVM (stronger, needs KVM)", check: |v| crate::sandbox::Mode::from_name(v).is_some() },
     Key { name: "memory", default: "4G", help: "memory limit for the whole box, 512M to 64G", check: |v| size_in(v, 512 << 20, 64 << 30) },
     Key { name: "tasks", default: "1024", help: "process and thread limit, 64 to 65536", check: |v| num_in(v, 64, 65_536) },
     Key { name: "timeout", default: "7200", help: "seconds until the box stops by itself, 60 to 86400", check: |v| num_in(v, 60, 86_400) },

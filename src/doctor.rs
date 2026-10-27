@@ -1,4 +1,4 @@
-//! Checks the host for everything Mode A needs and prints a fix for each gap.
+//! Checks the host for everything Mode A and Mode B need and prints a fix for each gap.
 
 use std::env;
 use std::fs;
@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 
 /// Local tag of the browser image that `setup` builds.
 pub const IMAGE: &str = "localhost/safe-browser:latest";
+/// Image label holding the recipe fingerprint (see `setup::recipe_id`).
+pub const RECIPE_LABEL: &str = "safe-browser.recipe";
 
 #[derive(Clone, Copy)]
 pub enum Family {
@@ -77,6 +79,7 @@ pub enum Action {
     Runsc,
     SubIds,
     Image,
+    VmDisk,
 }
 
 pub struct Check {
@@ -105,21 +108,76 @@ pub fn run() -> ExitCode {
     println!("System: {name}\n");
 
     let checks = checks(family);
-    for c in &checks {
+    print_checks(&checks);
+
+    let a_ready = checks.iter().all(|c| c.ok);
+    println!("\nMode A: {}", if a_ready { "ready" } else { "not ready (run `safe-browser setup`, or fix the MISS lines by hand)" });
+
+    println!("\nMode B (microVM, also needs everything above):");
+    let vm = vm_checks();
+    print_checks(&vm);
+    let b_ready = a_ready && vm.iter().all(|c| c.ok);
+    println!("\nMode B: {}", if b_ready { "ready" } else { "not ready" });
+    if a_ready { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn print_checks(checks: &[Check]) {
+    for c in checks {
         let mark = if c.ok { "ok  " } else { "MISS" };
         println!("[{mark}] {:<16} {}", c.name, c.detail);
         if !c.ok {
             println!("       fix: {}", c.fix);
         }
     }
+}
 
-    if checks.iter().all(|c| c.ok) {
-        println!("\nMode A: ready");
-        ExitCode::SUCCESS
-    } else {
-        println!("\nMode A: not ready (run `safe-browser setup`, or fix the MISS lines by hand)");
-        ExitCode::FAILURE
-    }
+/// What Mode B needs on top of Mode A: KVM, a tap device, and the VM disk made from the image.
+pub fn vm_checks() -> Vec<Check> {
+    let kvm = fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok();
+    let tun = Path::new("/dev/net/tun").exists();
+    let disk = vm_disk_current();
+    vec![
+        Check {
+            name: "KVM",
+            ok: kvm,
+            detail: if kvm { "/dev/kvm usable".into() } else { "/dev/kvm missing or not allowed".into() },
+            fix: "enable virtualization (VT-x/AMD-V) in the firmware; then: sudo usermod -aG kvm $USER and log in again".into(),
+            action: None,
+        },
+        Check {
+            name: "tun device",
+            ok: tun,
+            detail: if tun { "/dev/net/tun".into() } else { "/dev/net/tun missing".into() },
+            fix: "sudo modprobe tun".into(),
+            action: None,
+        },
+        Check {
+            name: "VM disk",
+            ok: disk,
+            detail: if disk { "made from the current image".into() } else { "missing or older than the image".into() },
+            fix: "safe-browser setup (makes it from the browser image, ~3 GB)".into(),
+            action: Some(Action::VmDisk),
+        },
+    ]
+}
+
+/// `<data>/vm/disk.ext4`: the browser image as a read-only VM disk.
+pub fn vm_disk() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("vm").join("disk.ext4"))
+}
+
+/// Id of the built browser image, if any.
+pub fn image_id() -> Option<String> {
+    let out = Command::new(which("podman")?).args(["image", "inspect", "--format", "{{.Id}}", IMAGE]).output().ok()?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !id.is_empty()).then_some(id)
+}
+
+/// True when the VM disk exists and was made from the current image (its id is stored next to it).
+fn vm_disk_current() -> bool {
+    let Some(disk) = vm_disk() else { return false };
+    let stamp = fs::read_to_string(disk.with_extension("image-id")).unwrap_or_default();
+    disk.exists() && image_id().is_some_and(|id| id == stamp.trim())
 }
 
 pub fn checks(family: Family) -> Vec<Check> {
@@ -171,13 +229,21 @@ pub fn checks(family: Family) -> Vec<Check> {
         out.push(package("zstd", which("zstd"), "zstd", family));
     }
 
-    let image = which("podman").is_some_and(|p| {
-        Command::new(p).args(["image", "exists", IMAGE]).status().is_ok_and(|s| s.success())
+    // Built from this program's recipe? An older image lacks Mode B parts or fixes.
+    let label = which("podman").and_then(|p| {
+        let f = format!("{{{{index .Labels \"{RECIPE_LABEL}\"}}}}");
+        let o = Command::new(p).args(["image", "inspect", "--format", &f, IMAGE]).output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
     });
+    let image = label.as_deref() == Some(crate::setup::recipe_id().as_str());
     out.push(Check {
         name: "browser image",
         ok: image,
-        detail: if image { IMAGE.into() } else { "not built".into() },
+        detail: match (&label, image) {
+            (_, true) => IMAGE.into(),
+            (Some(_), false) => "older than this program (rebuild)".into(),
+            (None, _) => "not built".into(),
+        },
         fix: "safe-browser setup (builds it, ~1.6 GB)".into(),
         action: Some(Action::Image),
     });

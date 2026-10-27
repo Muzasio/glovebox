@@ -1,15 +1,20 @@
 # Safe Browser image: Tor Browser, Mullvad Browser, LibreWolf and an Xpra server.
-# Built by `safe-browser setup` (embedded in the program). Runs only under gVisor.
+# Built by `safe-browser setup` (embedded in the program, with the scripts next to this file).
+# Mode A runs it under gVisor; Mode B runs its Firecracker runner and boots a VM disk made from it.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:4876fdea29cac1a33a3195f1eb1952feb1fca7dd6dd00be3e2f1879cf20d34d2
+# Debian mirror (apt checks Debian's signatures, so plain http is fine).
+ARG MIRROR=http://deb.debian.org
 
 # --- Tor Browser + Mullvad Browser: official tarballs from dist.torproject.org ---
 # Both are built and signed by the Tor Project; each signature is checked against the pinned key.
 # (Mullvad's own servers are blocked on some networks; the Tor mirror is not.)
 FROM ${BASE} AS tarballs
+ARG MIRROR
 # Tor Browser Developers signing key (https://support.torproject.org/tbb/how-to-verify-signature/)
 ARG TOR_KEY=EF6E286DDA85EA2A4BA7DE684E2C6E8793298290
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gpg gpg-agent dirmngr jq xz-utils
+RUN sed -i "s#http://deb.debian.org#${MIRROR}#" /etc/apt/sources.list.d/debian.sources \
+ && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gpg gpg-agent dirmngr jq xz-utils
 WORKDIR /dl
 RUN set -eu; \
     dist=https://dist.torproject.org; arch=$(uname -m); \
@@ -29,40 +34,55 @@ RUN set -eu; \
 RUN touch /opt/tor-browser/Browser/is-packaged-app /opt/mullvad-browser/Browser/is-packaged-app \
  && chmod -R a+rX,go-w /opt
 
+# --- Firecracker (Mode B): official static release, checked against the pinned sha256 ---
+ARG FC_VERSION=v1.17.0
+ARG FC_SHA256_X86_64=06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558
+ARG FC_SHA256_AARCH64=e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256
+RUN set -eu; arch=$(uname -m); \
+    case "$arch" in x86_64) sum=$FC_SHA256_X86_64 ;; aarch64) sum=$FC_SHA256_AARCH64 ;; *) exit 1 ;; esac; \
+    f="firecracker-$FC_VERSION-$arch.tgz"; \
+    curl -fsSL --proto =https -o "$f" "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/$f"; \
+    echo "$sum  $f" | sha256sum -c -; \
+    tar -xzf "$f" --no-same-owner "release-$FC_VERSION-$arch/firecracker-$FC_VERSION-$arch"; \
+    install -D -m 755 "release-$FC_VERSION-$arch/firecracker-$FC_VERSION-$arch" /opt/vm/firecracker
+
+# --- Guest kernel (Mode B): Debian's signed cloud kernel, unpacked for Firecracker ---
+# The virtio disk/net/vsock drivers are modules, so they go into the initrd.
+FROM ${BASE} AS kernel
+ARG MIRROR
+RUN sed -i "s#http://deb.debian.org#${MIRROR}#" /etc/apt/sources.list.d/debian.sources \
+ && apt-get -o Acquire::Retries=5 update \
+ && apt-get install -y --no-install-recommends initramfs-tools zstd xz-utils \
+ && printf '%s\n' virtio_pci virtio_mmio virtio_blk virtio_net vsock vmw_vsock_virtio_transport >> /etc/initramfs-tools/modules \
+ && apt-get install -y --no-install-recommends "linux-image-cloud-$(dpkg --print-architecture)"
+# vmlinuz = small loader + compressed kernel; find the compressed part and unpack it.
+RUN set -eu; k=$(ls /boot/vmlinuz-*); mkdir /out; \
+    for fmt in "28b52ffd zstd" "fd377a585a00 xz" "1f8b0800 gzip"; do \
+      off=$(od -An -v -tx1 "$k" | tr -d ' \n' | grep -ob "${fmt% *}" | head -1 | cut -d: -f1) || true; \
+      [ -n "$off" ] || continue; \
+      tail -c +$((off / 2 + 1)) "$k" | ${fmt#* } -dc 2>/dev/null > /out/vmlinux || true; \
+      [ -s /out/vmlinux ] && break; \
+    done; \
+    [ "$(uname -m)" != x86_64 ] || [ "$(head -c 4 /out/vmlinux | od -An -tx1 | tr -d ' ')" = 7f454c46 ]; \
+    cp /boot/initrd.img-* /out/initrd.img; chmod 644 /out/*
+
 # --- Final image ---
 FROM ${BASE}
-RUN apt-get -o Acquire::Retries=5 update \
+ARG MIRROR
+RUN sed -i "s#http://deb.debian.org#${MIRROR}#" /etc/apt/sources.list.d/debian.sources \
+ && apt-get -o Acquire::Retries=5 update \
  && apt-get install -y --no-install-recommends ca-certificates extrepo \
  && extrepo enable librewolf && extrepo enable xpra \
  && apt-get -o Acquire::Retries=5 update \
  && apt-get install -y --no-install-recommends \
-      librewolf xpra-server xpra-x11 xvfb fonts-dejavu-core iptables \
+      librewolf xpra-server xpra-x11 xvfb fonts-dejavu-core iptables nftables iproute2 e2fsprogs \
  && apt-get purge -y extrepo && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /usr/sbin/nologin browser
 COPY --from=tarballs /opt/ /opt/
+COPY --from=kernel /out/ /opt/vm/
+COPY --chmod=755 sandbox-init vm-runner vm-init /usr/local/sbin/
+COPY --chmod=644 vm-bridge.py /usr/local/lib/safe-browser/
 
-# Box entry: firewall inside gVisor's network stack, then drop every right and run
-# the command as "browser". Any failed rule stops the box (fail closed).
-# Blocked: your LAN, the host (169.254.x mapping, loopback), CGNAT, multicast, IPv6 local.
-# TCP gets a reset (fails fast), the rest is dropped. No ICMP REJECT: with the `-o lo`
-# rule, gVisor (release-20261019.0) then spins the connecting task at full CPU, unkillable.
-RUN printf '%s\n' \
-  '#!/bin/sh' \
-  'set -eu' \
-  'v4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3"' \
-  'v6="::1/128 ::ffff:0:0/96 64:ff9b:1::/48 fc00::/7 fe80::/10 ff00::/8"' \
-  'dns=$(awk "/^nameserver/ {print \$2; exit}" /etc/resolv.conf)' \
-  'iptables-legacy -A OUTPUT -o lo -j ACCEPT' \
-  'ip6tables-legacy -A OUTPUT -o lo -j ACCEPT' \
-  'case "$dns" in *:*) t=ip6tables-legacy ;; *) t=iptables-legacy ;; esac' \
-  'for p in udp tcp; do $t -A OUTPUT -d "$dns" -p $p --dport 53 -j ACCEPT; done' \
-  'for n in $v4; do iptables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; iptables-legacy -A OUTPUT -d "$n" -j DROP; done' \
-  'for n in $v6; do ip6tables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; ip6tables-legacy -A OUTPUT -d "$n" -j DROP; done' \
-  'chown 1000:1000 /home/browser "${XDG_RUNTIME_DIR:?}"' \
-  'export HOME=/home/browser USER=browser' \
-  'exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"' \
-  > /usr/local/sbin/sandbox-init \
- && chmod 755 /usr/local/sbin/sandbox-init
 WORKDIR /home/browser
 ENTRYPOINT ["/usr/local/sbin/sandbox-init"]

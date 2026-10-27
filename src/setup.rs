@@ -8,6 +8,25 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
+/// Files the Containerfile copies into the image (name, content, mode).
+const CONTEXT: &[(&str, &str, u32)] = &[
+    ("sandbox-init", include_str!("../image/sandbox-init"), 0o755),
+    ("vm-runner", include_str!("../image/vm-runner"), 0o755),
+    ("vm-init", include_str!("../image/vm-init"), 0o755),
+    ("vm-bridge.py", include_str!("../image/vm-bridge.py"), 0o644),
+];
+
+/// Fingerprint of the image recipe (Containerfile + scripts), stored as an image label,
+/// so the doctor can tell when the image is older than this program. (FNV-1a: stable.)
+pub fn recipe_id() -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for text in std::iter::once(CONTAINERFILE).chain(CONTEXT.iter().map(|c| c.1)) {
+        for b in text.bytes().chain([0]) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
 
 pub fn run() -> ExitCode {
     let (family, name) = doctor::family();
@@ -48,6 +67,10 @@ pub fn run() -> ExitCode {
     }
     if has(Action::Image) {
         build_image();
+    }
+    // Mode B: the VM disk is made from the image, so it follows every image build.
+    if doctor::image_id().is_some() && doctor::vm_checks().iter().any(|c| !c.ok && c.action == Some(Action::VmDisk)) {
+        build_vm_disk();
     }
     for c in missing.iter().filter(|c| c.action.is_none()) {
         println!("\n{} must be fixed by hand: {}", c.name, c.fix);
@@ -164,10 +187,24 @@ Browser image (Tor Browser, Mullvad Browser, LibreWolf, Xpra; ~1.6 GB): build {}
     if !ask("Do it?") {
         return;
     }
-    // The build needs a context folder; the Containerfile copies nothing from it.
+    // The build context holds only the image scripts embedded in this program.
     let Some(ctx) = private_dir(&data, "build") else { return };
-    let child = Command::new("podman")
-        .args(["build", "-t", doctor::IMAGE, "-f", "-"])
+    for (name, text, mode) in CONTEXT {
+        let path = ctx.join(name);
+        if let Err(e) = fs::write(&path, text).and_then(|_| fs::set_permissions(&path, fs::Permissions::from_mode(*mode))) {
+            println!("cannot write {}: {e}", path.display());
+            let _ = fs::remove_dir_all(&ctx);
+            return;
+        }
+    }
+    let mut build = Command::new("podman");
+    build.args(["build", "-t", doctor::IMAGE, "-f", "-"]);
+    build.arg("--label").arg(format!("{}={}", doctor::RECIPE_LABEL, recipe_id()));
+    // Optional faster Debian mirror, e.g. SAFE_BROWSER_MIRROR=http://cdn-aws.deb.debian.org
+    if let Some(m) = std::env::var("SAFE_BROWSER_MIRROR").ok().filter(|m| mirror_ok(m)) {
+        build.arg("--build-arg").arg(format!("MIRROR={m}"));
+    }
+    let child = build
         .arg(&ctx)
         .stdin(Stdio::piped())
         .spawn();
@@ -180,6 +217,56 @@ Browser image (Tor Browser, Mullvad Browser, LibreWolf, Xpra; ~1.6 GB): build {}
         Ok(s) if s.success() => println!("image built: {}", doctor::IMAGE),
         Ok(s) => println!("image build failed ({s}); run setup again (downloads can fail on slow networks)"),
         Err(e) => println!("could not start podman: {e}"),
+    }
+}
+
+/// `http(s)://host[/path]` with plain characters only (it ends up in a sed command in the build).
+fn mirror_ok(m: &str) -> bool {
+    let rest = m.strip_prefix("http://").or_else(|| m.strip_prefix("https://"));
+    let ok = rest.is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || "-./_".contains(c)));
+    if !ok {
+        println!("ignoring SAFE_BROWSER_MIRROR (use http://host/path)");
+    }
+    ok
+}
+
+/// Mode B: turns the browser image into a read-only VM disk (ext4), without root:
+/// a throwaway box with no network reads the image and runs mkfs.ext4 on it.
+fn build_vm_disk() {
+    let (Some(disk), Some(id)) = (doctor::vm_disk(), doctor::image_id()) else { return };
+    println!("\nMode B VM disk (~3 GB, from the browser image): make {}", disk.display());
+    if !ask("Do it?") {
+        return;
+    }
+    let dir = disk.parent().expect("disk has a folder");
+    if let Err(e) = fs::DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+        println!("cannot create {}: {e}", dir.display());
+        return;
+    }
+    // Size: what the image uses plus room for ext4's own data.
+    let script = "s=$(du -sm /src | cut -f1) && mkfs.ext4 -q -d /src -L sb-root /out/disk.ext4.new $((s * 12 / 10 + 300))M";
+    let ok = Command::new("podman")
+        .args(["run", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL", "--read-only"])
+        // Read every file of the image (some folders are private to their owner); nothing else.
+        .arg("--cap-add=DAC_READ_SEARCH")
+        .arg("--mount")
+        .arg(format!("type=image,source={},target=/src", doctor::IMAGE))
+        .arg("--volume")
+        .arg(format!("{}:/out:rw", dir.display()))
+        .args(["--user", "root", "--entrypoint", "sh", doctor::IMAGE, "-c", script])
+        .status()
+        .is_ok_and(|s| s.success());
+    let new = dir.join("disk.ext4.new");
+    let saved = ok
+        // Readable by the box user that runs Firecracker; the 0700 folder keeps others out.
+        && fs::set_permissions(&new, fs::Permissions::from_mode(0o644)).is_ok()
+        && fs::rename(&new, &disk).is_ok()
+        && fs::write(disk.with_extension("image-id"), &id).is_ok();
+    if saved {
+        println!("VM disk made: {}", disk.display());
+    } else {
+        let _ = fs::remove_file(&new);
+        println!("VM disk failed; run setup again");
     }
 }
 
