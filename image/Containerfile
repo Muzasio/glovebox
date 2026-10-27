@@ -1,0 +1,68 @@
+# Safe Browser image: Tor Browser, Mullvad Browser, LibreWolf and an Xpra server.
+# Built by `safe-browser setup` (embedded in the program). Runs only under gVisor.
+
+ARG BASE=docker.io/library/debian:trixie-slim@sha256:4876fdea29cac1a33a3195f1eb1952feb1fca7dd6dd00be3e2f1879cf20d34d2
+
+# --- Tor Browser + Mullvad Browser: official tarballs from dist.torproject.org ---
+# Both are built and signed by the Tor Project; each signature is checked against the pinned key.
+# (Mullvad's own servers are blocked on some networks; the Tor mirror is not.)
+FROM ${BASE} AS tarballs
+# Tor Browser Developers signing key (https://support.torproject.org/tbb/how-to-verify-signature/)
+ARG TOR_KEY=EF6E286DDA85EA2A4BA7DE684E2C6E8793298290
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gpg gpg-agent dirmngr jq xz-utils
+WORKDIR /dl
+RUN set -eu; \
+    dist=https://dist.torproject.org; arch=$(uname -m); \
+    gpg --batch --auto-key-locate nodefault,wkd --locate-keys torbrowser@torproject.org; \
+    get() { \
+      curl -fsSL --proto =https -o "$1.tar.xz" "$2" -o "$1.tar.xz.asc" "$2.asc"; \
+      gpg --batch --status-fd 1 --verify "$1.tar.xz.asc" "$1.tar.xz" | grep -q "VALIDSIG.* $TOR_KEY\$"; \
+      tar -xJf "$1.tar.xz" -C /opt; \
+    }; \
+    tor=$(curl -fsSL --proto =https https://aus1.torproject.org/torbrowser/update_3/release/downloads.json \
+          | jq -er ".downloads[\"linux-$arch\"].ALL.binary"); \
+    get tor "$tor"; \
+    mv=$(curl -fsSL --proto =https "$dist/mullvadbrowser/" | grep -oE 'href="[0-9.]+/"' | grep -oE '[0-9.]+[0-9]' | sort -V | tail -1); \
+    get mullvad "$dist/mullvadbrowser/$mv/mullvad-browser-linux-$arch-$mv.tar.xz"
+# "Packaged app" mode: the start scripts keep all state in $HOME (a tmpfs at run time),
+# so /opt can stay root-owned and read-only.
+RUN touch /opt/tor-browser/Browser/is-packaged-app /opt/mullvad-browser/Browser/is-packaged-app \
+ && chmod -R a+rX,go-w /opt
+
+# --- Final image ---
+FROM ${BASE}
+RUN apt-get -o Acquire::Retries=5 update \
+ && apt-get install -y --no-install-recommends ca-certificates extrepo \
+ && extrepo enable librewolf && extrepo enable xpra \
+ && apt-get -o Acquire::Retries=5 update \
+ && apt-get install -y --no-install-recommends \
+      librewolf xpra-server xpra-x11 xvfb fonts-dejavu-core iptables \
+ && apt-get purge -y extrepo && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 1000 --shell /usr/sbin/nologin browser
+COPY --from=tarballs /opt/ /opt/
+
+# Box entry: firewall inside gVisor's network stack, then drop every right and run
+# the command as "browser". Any failed rule stops the box (fail closed).
+# Blocked: your LAN, the host (169.254.x mapping, loopback), CGNAT, multicast, IPv6 local.
+# TCP gets a reset (fails fast), the rest is dropped. No ICMP REJECT: with the `-o lo`
+# rule, gVisor (release-20261019.0) then spins the connecting task at full CPU, unkillable.
+RUN printf '%s\n' \
+  '#!/bin/sh' \
+  'set -eu' \
+  'v4="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/3"' \
+  'v6="::1/128 ::ffff:0:0/96 64:ff9b:1::/48 fc00::/7 fe80::/10 ff00::/8"' \
+  'dns=$(awk "/^nameserver/ {print \$2; exit}" /etc/resolv.conf)' \
+  'iptables-legacy -A OUTPUT -o lo -j ACCEPT' \
+  'ip6tables-legacy -A OUTPUT -o lo -j ACCEPT' \
+  'case "$dns" in *:*) t=ip6tables-legacy ;; *) t=iptables-legacy ;; esac' \
+  'for p in udp tcp; do $t -A OUTPUT -d "$dns" -p $p --dport 53 -j ACCEPT; done' \
+  'for n in $v4; do iptables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; iptables-legacy -A OUTPUT -d "$n" -j DROP; done' \
+  'for n in $v6; do ip6tables-legacy -A OUTPUT -d "$n" -p tcp -j REJECT --reject-with tcp-reset; ip6tables-legacy -A OUTPUT -d "$n" -j DROP; done' \
+  'chown 1000:1000 /home/browser "${XDG_RUNTIME_DIR:?}"' \
+  'export HOME=/home/browser USER=browser' \
+  'exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"' \
+  > /usr/local/sbin/sandbox-init \
+ && chmod 755 /usr/local/sbin/sandbox-init
+WORKDIR /home/browser
+ENTRYPOINT ["/usr/local/sbin/sandbox-init"]

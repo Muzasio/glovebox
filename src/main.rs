@@ -1,0 +1,47 @@
+mod doctor;
+mod gui;
+mod sandbox;
+mod settings;
+mod setup;
+
+use std::process::ExitCode;
+
+const HELP: &str = "\
+Usage: safe-browser <command>
+
+Commands:
+  gui                            open the window (Mode A browsers, Stop all)
+  doctor                         check what Mode A needs and how to fix what is missing
+  setup                          install what is missing (asks before every step)
+  start [tor|mullvad|librewolf]  open a browser in the Mode A sandbox
+         [--memory 4G] [--tasks N]  (no name: the `browser` setting; flags change
+         [--timeout S] [--home 1G]   a setting for this run only)
+  config                         show settings (encrypted file, env SAFE_BROWSER_<KEY>)
+  config set <key> <value>       change a setting
+  config reset                   back to defaults
+  stop                           stop and delete every sandbox
+  status                         list running sandboxes
+  help                           show this text";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("doctor") => doctor::run(),
+        Some("setup") => setup::run(),
+        Some("start") => sandbox::start(&args[1..]),
+        Some("config") => settings::run(&args[1..]),
+        Some("gui") => gui::run(),
+        Some("stop") => sandbox::stop(),
+        Some("status") => sandbox::status(),
+        // Internal: started by `start`, shows the window and cleans up after it.
+        Some("_attach") => sandbox::attach(args.get(1).map(String::as_str)),
+        None | Some("help" | "-h" | "--help") => {
+            println!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("unknown command: {other}\n\n{HELP}");
+            ExitCode::from(2)
+        }
+    }
+}
