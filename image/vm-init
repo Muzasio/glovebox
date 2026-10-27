@@ -33,10 +33,11 @@ mount --bind /run/resolv.conf /etc/resolv.conf
 
 export HOME=/home/browser USER=browser XDG_RUNTIME_DIR=/run/user/1000
 cd /home/browser
-# Same side channels off as Mode A; xpra listens only on vsock.
+# Same side channels off as Mode A; xpra listens only on vsock. Fixed common screen size,
+# so pages cannot see your real monitor layout.
 setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- \
   xpra start :100 --bind-vsock=auto:14500 --socket-dirs=/run/user/1000 "--start-child=$browser" \
-  --daemon=no --exit-with-children=yes --mdns=no --dbus-launch=no --dbus-control=no --pulseaudio=no \
+  --resize-display=1920x1080 --daemon=no --exit-with-children=yes --mdns=no --dbus-launch=no --dbus-control=no --pulseaudio=no \
   --system-tray=no --html=off --ssh-upgrade=no --clipboard=no --printing=no --file-transfer=no \
   --open-files=no --open-url=no --speaker=off --microphone=off --webcam=no --notifications=no --bell=no || true
 reboot -f

@@ -27,6 +27,8 @@ const XPRA_SERVER: &[&str] = &[
     "--dbus-control=no", "--pulseaudio=no", "--system-tray=no", "--html=off", "--ssh-upgrade=no",
     // The socket folder is reachable only through your private $XDG_RUNTIME_DIR.
     "--socket-permissions=666",
+    // A common fixed screen size, so pages cannot see your real monitor layout.
+    "--resize-display=1920x1080",
 ];
 /// Title tag, so a sandbox window cannot pass as a real desktop app.
 /// (No `--border`: xpra 6.4 draws it only with OpenGL, which stays off.)
@@ -35,6 +37,64 @@ const XPRA_CLIENT: &[&str] = &[
     // Shared memory needs both ends; off here is enough (`--mmap=no` breaks the 6.5 server).
     "--mmap=no",
 ];
+/// Starts the xpra client with monitor maker/model names replaced by "monitor" before
+/// they are sent to the box (xpra has no option for this). Falls back to plain xpra.
+const XPRA_CLIENT_PY: &str = r#"
+import importlib.abc, importlib.util, os, sys
+args = sys.argv[1:]
+try:
+    from xpra.platform import init, set_default_name
+    from xpra.scripts.main import main
+except ImportError:
+    os.execvp("xpra", ["xpra", *args])
+
+def names():
+    from gi.repository import Gdk
+    d = Gdk.Display.get_default()
+    out = set()
+    for i in range(d.get_n_monitors()):
+        m = d.get_monitor(i)
+        parts = [p for p in (m.get_manufacturer(), m.get_model()) if p]
+        out.update(parts)
+        out.add(" ".join(parts))
+    return sorted((n for n in out if n), key=len, reverse=True)
+
+def scrub(v, ns):
+    if isinstance(v, str):
+        for n in ns:
+            v = v.replace(n, "monitor")
+        return v
+    if isinstance(v, dict):
+        return {k: scrub(x, ns) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return type(v)(scrub(x, ns) for x in v)
+    return v
+
+def patch(mod):
+    for f in ("get_monitors_info", "get_screen_sizes"):
+        orig = getattr(mod, f)
+        setattr(mod, f, lambda *a, _o=orig, **k: scrub(_o(*a, **k), names()))
+
+# Patch the client module right after xpra loads it (loading it earlier breaks xpra's GTK setup).
+class Hook(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "xpra.client.gtk3.client_base":
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        run = spec.loader.exec_module
+        def exec_module(mod):
+            run(mod)
+            patch(mod)
+        spec.loader.exec_module = exec_module
+        return spec
+
+sys.meta_path.insert(0, Hook())
+set_default_name("Xpra")
+init()
+sys.exit(main("xpra", ["xpra", *args]))
+"#;
+
 /// Socket folder as seen inside the box.
 const SOCK_IN_BOX: &str = "/run/xpra-sock";
 /// The box user `browser`; on the host it is a spare subuid number, not you.
@@ -313,8 +373,8 @@ pub fn attach(browser: Option<&str>, mode: Option<&str>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let log = fs::File::create(dir.join("client.log"));
-    let _ = Command::new("xpra")
-        .arg("attach")
+    let _ = Command::new("python3")
+        .args(["-I", "-c", XPRA_CLIENT_PY, "attach"])
         .arg(format!("socket://{}", dir.join("sock").join("xpra").display()))
         .arg(format!("--title=[{tag}] @title@"))
         .args(XPRA_CLIENT)

@@ -1,5 +1,6 @@
 mod doctor;
 mod gui;
+mod install;
 mod sandbox;
 mod settings;
 mod setup;
@@ -22,6 +23,8 @@ Commands:
   config reset                   back to defaults
   stop                           stop and delete every sandbox
   status                         list running sandboxes
+  install                        add the `safe-browser` command, icon and app-menu launcher
+  uninstall                      remove those three again
   help                           show this text";
 
 fn main() -> ExitCode {
@@ -32,6 +35,8 @@ fn main() -> ExitCode {
         Some("start") => sandbox::start(&args[1..]),
         Some("config") => settings::run(&args[1..]),
         Some("gui") => gui::run(),
+        Some("install") => install::install(),
+        Some("uninstall") => install::uninstall(),
         Some("stop") => sandbox::stop(),
         Some("status") => sandbox::status(),
         // Internal: started by `start`, shows the window and cleans up after it.

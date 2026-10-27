@@ -20,7 +20,11 @@ struct State {
 type Buttons = Rc<Vec<(Browser, Mode, gtk::Button)>>;
 
 pub fn run() -> ExitCode {
-    let app = gtk::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    // The id matches the installed launcher and icon (see `install`).
+    let app = gtk::Application::builder()
+        .application_id(crate::install::APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     app.connect_activate(build);
     // GTK must not read our own arguments ("gui").
     if app.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {
@@ -31,6 +35,7 @@ pub fn run() -> ExitCode {
 }
 
 fn build(app: &gtk::Application) {
+    gtk::Window::set_default_icon_name(crate::install::APP_ID);
     let state = Rc::new(RefCell::new(State::default()));
     let message = gtk::Label::builder().wrap(true).xalign(0.0).selectable(true).build();
     let count = gtk::Label::builder().hexpand(true).xalign(1.0).build();
