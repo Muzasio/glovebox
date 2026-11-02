@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 /// Ties the encrypted file to this program: decrypting it under another name fails.
-const CRED_NAME: &str = "safe-browser";
+const CRED_NAME: &str = "glovebox";
 
 struct Key {
     name: &'static str,
@@ -71,7 +71,7 @@ pub fn load(flags: &Flags) -> Result<Settings, String> {
 }
 
 fn source(k: &Key, flags: &[(String, String)], file: &[(String, String)]) -> (String, String) {
-    let env_name = format!("SAFE_BROWSER_{}", k.name.to_uppercase());
+    let env_name = format!("GLOVEBOX_{}", k.name.to_uppercase());
     if let Some((_, v)) = flags.iter().rev().find(|(n, _)| n == k.name) {
         (v.clone(), format!("--{}", k.name))
     } else if let Ok(v) = std::env::var(&env_name) {
@@ -83,13 +83,13 @@ fn source(k: &Key, flags: &[(String, String)], file: &[(String, String)]) -> (St
     }
 }
 
-/// `$XDG_CONFIG_HOME/safe-browser/settings.cred` (or `~/.config/...`).
+/// `$XDG_CONFIG_HOME/glovebox/settings.cred` (or `~/.config/...`).
 fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    base.is_absolute().then(|| base.join("safe-browser").join("settings.cred"))
+    base.is_absolute().then(|| base.join("glovebox").join("settings.cred"))
 }
 
 fn creds(action: &str) -> Command {
@@ -112,7 +112,7 @@ fn read_file() -> Result<Vec<(String, String)>, String> {
             .map(|(k, v)| (k.into(), v.into()))
             .collect()),
         _ => Err(format!(
-            "cannot decrypt {} (changed, or made by another user or machine): safe-browser config reset",
+            "cannot decrypt {} (changed, or made by another user or machine): glovebox config reset",
             p.display()
         )),
     }
@@ -157,7 +157,7 @@ pub fn run(args: &[String]) -> ExitCode {
         [] => show(),
         ["set", key, value] => set(key, value),
         ["reset"] => reset(),
-        _ => Err("usage: safe-browser config [set <key> <value> | reset]".into()),
+        _ => Err("usage: glovebox config [set <key> <value> | reset]".into()),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -174,7 +174,7 @@ fn show() -> Result<(), String> {
         let (value, from) = source(k, &[], &file);
         println!("{:<8} {value:<6} ({from})  {}", k.name, k.help);
     }
-    println!("\nchange: safe-browser config set <key> <value>   once: start --<key> <value>   env: SAFE_BROWSER_<KEY>");
+    println!("\nchange: glovebox config set <key> <value>   once: start --<key> <value>   env: GLOVEBOX_<KEY>");
     Ok(())
 }
 

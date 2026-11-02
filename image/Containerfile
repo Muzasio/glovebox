@@ -1,5 +1,5 @@
-# Safe Browser image: Tor Browser, Mullvad Browser, LibreWolf and an Xpra server.
-# Built by `safe-browser setup` (embedded in the program, with the scripts next to this file).
+# Glovebox image: Tor Browser, Mullvad Browser, LibreWolf and an Xpra server.
+# Built by `glovebox setup` (embedded in the program, with the scripts next to this file).
 # Mode A runs it under gVisor; Mode B runs its Firecracker runner and boots a VM disk made from it.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:4876fdea29cac1a33a3195f1eb1952feb1fca7dd6dd00be3e2f1879cf20d34d2
@@ -82,7 +82,7 @@ RUN sed -i "s#http://deb.debian.org#${MIRROR}#" /etc/apt/sources.list.d/debian.s
 COPY --from=tarballs /opt/ /opt/
 COPY --from=kernel /out/ /opt/vm/
 COPY --chmod=755 sandbox-init vm-runner vm-init /usr/local/sbin/
-COPY --chmod=644 vm-bridge.py /usr/local/lib/safe-browser/
+COPY --chmod=644 vm-bridge.py /usr/local/lib/glovebox/
 
 WORKDIR /home/browser
 ENTRYPOINT ["/usr/local/sbin/sandbox-init"]

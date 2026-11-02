@@ -200,8 +200,8 @@ Browser image (Tor Browser, Mullvad Browser, LibreWolf, Xpra; ~1.6 GB): build {}
     let mut build = Command::new("podman");
     build.args(["build", "-t", doctor::IMAGE, "-f", "-"]);
     build.arg("--label").arg(format!("{}={}", doctor::RECIPE_LABEL, recipe_id()));
-    // Optional faster Debian mirror, e.g. SAFE_BROWSER_MIRROR=http://cdn-aws.deb.debian.org
-    if let Some(m) = std::env::var("SAFE_BROWSER_MIRROR").ok().filter(|m| mirror_ok(m)) {
+    // Optional faster Debian mirror, e.g. GLOVEBOX_MIRROR=http://cdn-aws.deb.debian.org
+    if let Some(m) = std::env::var("GLOVEBOX_MIRROR").ok().filter(|m| mirror_ok(m)) {
         build.arg("--build-arg").arg(format!("MIRROR={m}"));
     }
     let child = build
@@ -225,7 +225,7 @@ fn mirror_ok(m: &str) -> bool {
     let rest = m.strip_prefix("http://").or_else(|| m.strip_prefix("https://"));
     let ok = rest.is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || "-./_".contains(c)));
     if !ok {
-        println!("ignoring SAFE_BROWSER_MIRROR (use http://host/path)");
+        println!("ignoring GLOVEBOX_MIRROR (use http://host/path)");
     }
     ok
 }

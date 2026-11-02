@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Local tag of the browser image that `setup` builds.
-pub const IMAGE: &str = "localhost/safe-browser:latest";
+pub const IMAGE: &str = "localhost/glovebox:latest";
 /// Image label holding the recipe fingerprint (see `setup::recipe_id`).
-pub const RECIPE_LABEL: &str = "safe-browser.recipe";
+pub const RECIPE_LABEL: &str = "glovebox.recipe";
 
 #[derive(Clone, Copy)]
 pub enum Family {
@@ -111,7 +111,7 @@ pub fn run() -> ExitCode {
     print_checks(&checks);
 
     let a_ready = checks.iter().all(|c| c.ok);
-    println!("\nMode A: {}", if a_ready { "ready" } else { "not ready (run `safe-browser setup`, or fix the MISS lines by hand)" });
+    println!("\nMode A: {}", if a_ready { "ready" } else { "not ready (run `glovebox setup`, or fix the MISS lines by hand)" });
 
     println!("\nMode B (microVM, also needs everything above):");
     let vm = vm_checks();
@@ -155,7 +155,7 @@ pub fn vm_checks() -> Vec<Check> {
             name: "VM disk",
             ok: disk,
             detail: if disk { "made from the current image".into() } else { "missing or older than the image".into() },
-            fix: "safe-browser setup (makes it from the browser image, ~3 GB)".into(),
+            fix: "glovebox setup (makes it from the browser image, ~3 GB)".into(),
             action: Some(Action::VmDisk),
         },
     ]
@@ -219,8 +219,8 @@ pub fn checks(family: Family) -> Vec<Check> {
         detail: found(&runsc),
         fix: format!(
             "cd \"$(mktemp -d)\" && curl -fsSL -O {url}/gvisor.tar.zstd -O {url}/gvisor.tar.zstd.sha512 && \
-             sha512sum -c gvisor.tar.zstd.sha512 && mkdir -p ~/.local/share/safe-browser/gvisor && \
-             tar --zstd -xf gvisor.tar.zstd -C ~/.local/share/safe-browser/gvisor"
+             sha512sum -c gvisor.tar.zstd.sha512 && mkdir -p ~/.local/share/glovebox/gvisor && \
+             tar --zstd -xf gvisor.tar.zstd -C ~/.local/share/glovebox/gvisor"
         ),
         action: Some(Action::Runsc),
     });
@@ -244,7 +244,7 @@ pub fn checks(family: Family) -> Vec<Check> {
             (Some(_), false) => "older than this program (rebuild)".into(),
             (None, _) => "not built".into(),
         },
-        fix: "safe-browser setup (builds it, ~1.6 GB)".into(),
+        fix: "glovebox setup (builds it, ~1.6 GB)".into(),
         action: Some(Action::Image),
     });
 
@@ -315,13 +315,13 @@ pub fn runsc_url() -> String {
     format!("https://storage.googleapis.com/gvisor/releases/release/latest/{}", env::consts::ARCH)
 }
 
-/// Program data folder: `$XDG_DATA_HOME/safe-browser`, default `~/.local/share/safe-browser`.
+/// Program data folder: `$XDG_DATA_HOME/glovebox`, default `~/.local/share/glovebox`.
 pub fn data_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/share")))?;
-    Some(base.join("safe-browser"))
+    Some(base.join("glovebox"))
 }
 
 /// Where setup unpacks gVisor (runsc needs its `gvisor-bin/` folder next to it).

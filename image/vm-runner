@@ -59,5 +59,5 @@ chmod 644 /tmp/vm.json
 exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- sh -c '
   umask 077
   /opt/vm/firecracker --no-api --config-file /tmp/vm.json --level Warn & fc=$!
-  python3 -I /usr/local/lib/safe-browser/vm-bridge.py /tmp/v.sock /run/xpra-sock/xpra 14500 & br=$!
+  python3 -I /usr/local/lib/glovebox/vm-bridge.py /tmp/v.sock /run/xpra-sock/xpra 14500 & br=$!
   wait $fc; kill $br 2>/dev/null'

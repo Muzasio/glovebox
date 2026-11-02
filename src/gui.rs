@@ -100,7 +100,7 @@ fn build(app: &gtk::Application) {
 
     gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Safe Browser")
+        .title("Glovebox")
         .default_width(420)
         .child(&root)
         .build()

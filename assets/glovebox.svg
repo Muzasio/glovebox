@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <!-- Safe Browser: a shield around a browser window -->
+  <!-- Glovebox: a shield around a browser window -->
   <rect x="4" y="4" width="120" height="120" rx="26" fill="#1d2b3a"/>
   <path d="M64 16 L104 30 V62 C104 88 87 104 64 112 C41 104 24 88 24 62 V30 Z"
         fill="#2f7d5b" stroke="#7fe0b0" stroke-width="4" stroke-linejoin="round"/>

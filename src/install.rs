@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 /// GTK application id; the launcher and icon carry the same name, so the desktop
 /// can match the window to its icon.
-pub const APP_ID: &str = "local.SafeBrowser";
-const ICON: &str = include_str!("../assets/safe-browser.svg");
+pub const APP_ID: &str = "local.Glovebox";
+const ICON: &str = include_str!("../assets/glovebox.svg");
 
 struct Paths {
     bin: PathBuf,
@@ -25,7 +25,7 @@ fn paths() -> Option<Paths> {
     }
     let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(".local/share"));
     Some(Paths {
-        bin: home.join(".local/bin/safe-browser"),
+        bin: home.join(".local/bin/glovebox"),
         desktop: data.join("applications").join(format!("{APP_ID}.desktop")),
         icon: data.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg")),
     })
@@ -64,7 +64,7 @@ pub fn install() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=Safe Browser\n\
+        "[Desktop Entry]\nType=Application\nName=Glovebox\n\
          Comment=Open untrusted links in a throwaway sandbox browser\n\
          Exec=\"{bin}\" gui\nIcon={APP_ID}\nStartupWMClass={APP_ID}\nTerminal=false\n\
          Categories=System;Security;\n"
@@ -81,9 +81,9 @@ pub fn install() -> ExitCode {
     }
     let on_path = env::var_os("PATH").is_some_and(|v| env::split_paths(&v).any(|d| Some(d.as_path()) == p.bin.parent()));
     if !on_path {
-        println!("note: {} is not in your PATH; add it to use `safe-browser` in a terminal", p.bin.parent().unwrap().display());
+        println!("note: {} is not in your PATH; add it to use `glovebox` in a terminal", p.bin.parent().unwrap().display());
     }
-    println!("\"Safe Browser\" is now in your app menu.");
+    println!("\"Glovebox\" is now in your app menu.");
     ExitCode::SUCCESS
 }
 

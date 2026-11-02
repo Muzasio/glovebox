@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 /// Every sandbox container carries this label, so stop/status find only ours.
-pub const LABEL: &str = "safe-browser";
+pub const LABEL: &str = "glovebox";
 
 /// Settings `start` takes as `--<name> <value>` for one run.
 const START_FLAGS: &[&str] = &["mode", "memory", "tasks", "timeout", "home"];
@@ -205,7 +205,7 @@ fn parse_start(args: &[String]) -> Option<(Option<&str>, settings::Flags)> {
 pub fn start(args: &[String]) -> ExitCode {
     let usage = || {
         let names: Vec<_> = Browser::ALL.iter().map(|b| b.name()).collect();
-        eprintln!("usage: safe-browser start [{}] [--mode a|b] [--memory 4G] [--tasks 1024] [--timeout 7200] [--home 1G]", names.join("|"));
+        eprintln!("usage: glovebox start [{}] [--mode a|b] [--memory 4G] [--tasks 1024] [--timeout 7200] [--home 1G]", names.join("|"));
         ExitCode::from(2)
     };
     let Some((arg, flags)) = parse_start(args) else {
@@ -226,13 +226,13 @@ pub fn start(args: &[String]) -> ExitCode {
     let (family, _) = doctor::family();
     let ready = doctor::checks(family).iter().all(|c| c.ok) && (mode == Mode::A || doctor::vm_checks().iter().all(|c| c.ok));
     if !ready {
-        eprintln!("Mode {} is not ready: run `safe-browser doctor`", mode.name().to_uppercase());
+        eprintln!("Mode {} is not ready: run `glovebox doctor`", mode.name().to_uppercase());
         return ExitCode::FAILURE;
     }
     sweep();
     let name = browser.box_name(mode);
     if podman().args(["container", "exists", &name]).status().is_ok_and(|s| s.success()) {
-        eprintln!("{name} is already running (safe-browser stop)");
+        eprintln!("{name} is already running (glovebox stop)");
         return ExitCode::FAILURE;
     }
     let Some(dir) = run_dir(&name) else {
@@ -416,13 +416,13 @@ fn sweep() -> usize {
     dead + dirs
 }
 
-/// `$XDG_RUNTIME_DIR/safe-browser` (RAM, private to you).
+/// `$XDG_RUNTIME_DIR/glovebox` (RAM, private to you).
 fn base_dir() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(LABEL);
     base.is_absolute().then_some(base)
 }
 
-/// Fresh `$XDG_RUNTIME_DIR/safe-browser/<name>` (RAM, mode 0700), old content removed.
+/// Fresh `$XDG_RUNTIME_DIR/glovebox/<name>` (RAM, mode 0700), old content removed.
 /// Its `sock/` belongs to the box user, so the box can write nothing else of yours.
 fn run_dir(name: &str) -> Option<PathBuf> {
     let base = base_dir()?;

@@ -8,7 +8,7 @@ mod setup;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-Usage: safe-browser <command>
+Usage: glovebox <command>
 
 Commands:
   gui                            open the window (browsers for Mode A and B, Stop all)
@@ -18,12 +18,12 @@ Commands:
          [--mode a|b]               a = gVisor box, b = Firecracker microVM
          [--memory 4G] [--tasks N]  flags change a setting for this run only
          [--timeout S] [--home 1G]
-  config                         show settings (encrypted file, env SAFE_BROWSER_<KEY>)
+  config                         show settings (encrypted file, env GLOVEBOX_<KEY>)
   config set <key> <value>       change a setting
   config reset                   back to defaults
   stop                           stop and delete every sandbox
   status                         list running sandboxes
-  install                        add the `safe-browser` command, icon and app-menu launcher
+  install                        add the `glovebox` command, icon and app-menu launcher
   uninstall                      remove those three again
   help                           show this text";
 
