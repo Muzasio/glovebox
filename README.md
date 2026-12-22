@@ -12,8 +12,8 @@
 
 ## What is glovebox?
 
-A phishing link or an unknown download page can attack the browser you use every day, with your logins, files and home network behind it.
-glovebox starts a **fresh browser in an isolated box** with one click. The box cannot see your files or your network, and everything is deleted when you close it.
+Opening a phishing link in your normal browser puts your logins, files and home network at risk.
+glovebox opens it in a **fresh browser inside an isolated box** instead. The box cannot see your files or your network, and is deleted when you close it.
 
 | Mode | Isolation | Needs |
 |---|---|---|
@@ -31,7 +31,7 @@ Browsers: **Tor Browser**, **Mullvad Browser**, **LibreWolf**.
 - **Throwaway**: fresh profile every time, home folder in RAM, box deleted on close, leftover check on every start.
 - **Limits**: memory, process count and an auto-stop timer.
 - **Encrypted settings**: stored with `systemd-creds` (host key + TPM when present), never as plain text.
-- **Doctor and setup**: `doctor` lists what is missing with the exact fix for your distro; `setup` installs it after asking.
+- **Doctor and setup**: `doctor` shows what is missing and the fix; `setup` installs it after asking.
 
 ## How it works
 
@@ -93,8 +93,8 @@ rm -rf ~/.local/share/glovebox ~/.config/glovebox
 
 ## Settings
 
-`glovebox config` shows them, `glovebox config set <key> <value>` changes one, `glovebox config reset` goes back to defaults.
-Each one can also be set for one run with an env var (`GLOVEBOX_MEMORY=2G`) or a `start` flag (`--memory 2G`).
+Show: `glovebox config` · Change: `glovebox config set <key> <value>` · Reset: `glovebox config reset`
+One run only: `GLOVEBOX_MEMORY=2G` or `--memory 2G`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -115,11 +115,13 @@ Each one can also be set for one run with an env var (`GLOVEBOX_MEMORY=2G`) or a
 | A page reading or writing your clipboard | A compromised host: the sandbox trusts the system it runs on |
 | A page using your mic, webcam or sound | Your IP address being seen (use Tor Browser for that) |
 
+A sandbox lowers the risk, it does not remove it. Do not log in to real accounts inside the box.
+
 ## Known limits
 
 - No GPU and no audio in the box, so video-heavy sites are slow.
 - Downloads cannot leave the box; files are deleted with it.
-- Fedora needs xpra 6 from the xpra.org repo; `setup` does not add it yet.
+- Fedora: `setup` does not add the xpra.org repo yet.
 - Ubuntu 24.04 has systemd 255, which is too old for encrypted settings.
 
 ## Troubleshooting
@@ -131,18 +133,14 @@ Each one can also be set for one run with an env var (`GLOVEBOX_MEMORY=2G`) or a
 | `browser image ... older than this program` | Run `glovebox setup` to rebuild it |
 | `rootless podman needs a normal user` | Run it as your normal user, not root |
 | Mode B: `KVM` not usable | Turn on virtualization in the BIOS and add your user to the `kvm` group |
-| A box is still running | `glovebox stop` removes every box and its files |
 | `glovebox: command not found` | Add `~/.local/bin` to your `PATH` |
 
 ## Status
 
-- **Tested**: Mode A with Tor Browser, Mullvad and LibreWolf; Mode B with LibreWolf; LAN blocked (router page unreachable), clipboard blocked, nothing left after closing; the GUI. All on an Arch-based distro (KDE Plasma, Wayland). `setup` on Kali in a container.
+- **Tested**: Mode A with all 3 browsers; Mode B with LibreWolf; LAN and clipboard blocked; nothing left after closing; the GUI. On Arch Linux (KDE Plasma, Wayland), plus `setup` on Kali in a container.
 - **Not tested yet**: Mode B with Tor Browser and Mullvad; Fedora, openSUSE and Ubuntu hosts; X11 desktops.
 - **Planned**: Fedora xpra repo in `setup`.
 
 ## License
 
 [MIT](LICENSE)
-
-> [!WARNING]
-> A sandbox lowers the risk, it does not remove it. Do not log in to real accounts inside the box.
